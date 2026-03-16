@@ -43,12 +43,21 @@ BOOKING_TO_EMAIL=lethabomokgofa31@gmail.com
 GMAIL_USER=yourgmail@gmail.com
 GMAIL_APP_PASSWORD=your_gmail_app_password
 GMAIL_FROM_EMAIL=yourgmail@gmail.com
+RESEND_API_KEY=re_xxx
+RESEND_FROM_EMAIL=bookings@yourdomain.com
+TURNSTILE_SECRET_KEY=your_turnstile_secret_key
+RATE_LIMIT_MAX=5
+RATE_LIMIT_WINDOW_SECONDS=600
+DATABASE_URL=postgresql://user:pass@host:5432/dbname
 ```
 
 Gmail notes:
 
 - Use a Google App Password (not your normal password). Enable 2-step verification, then create an App Password.
 - `GMAIL_FROM_EMAIL` is optional; defaults to `GMAIL_USER` if not provided.
+
+Resend notes:
+- If `RESEND_API_KEY` is set, the server will send via Resend first.
 
 ## Request contract (`POST /api/booking`)
 
@@ -80,6 +89,10 @@ Success:
 
 The Vercel Functions in `api/` use Postgres for availability and booking storage.
 Set `DATABASE_URL` (or `POSTGRES_URL`) in your Vercel project environment variables.
+
+Spam protection (Cloudflare Turnstile):
+- Frontend: set `VITE_TURNSTILE_SITE_KEY`
+- Backend: set `TURNSTILE_SECRET_KEY`
 
 Slot already taken:
 

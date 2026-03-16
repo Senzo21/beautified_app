@@ -28,6 +28,12 @@ async function ensureSchema() {
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
       UNIQUE (appointment_date, appointment_time)
     );
+
+    CREATE TABLE IF NOT EXISTS booking_requests (
+      id SERIAL PRIMARY KEY,
+      ip TEXT NOT NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
   `);
   ensured = true;
 }

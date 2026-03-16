@@ -40,6 +40,7 @@ const BOOKING_EMAIL = 'lethabomokgofa31@gmail.com';
 const BOOKING_ENDPOINT = import.meta.env.VITE_BOOKING_ENDPOINT || '/api/booking';
 const BOOKING_API_TOKEN = import.meta.env.VITE_BOOKING_API_TOKEN;
 const BOOKING_AVAILABILITY_ENDPOINT = import.meta.env.VITE_BOOKING_AVAILABILITY_ENDPOINT || '/api/availability';
+const TURNSTILE_SITE_KEY = import.meta.env.VITE_TURNSTILE_SITE_KEY || '';
 const MAX_NAME_LENGTH = 80;
 const MAX_PHONE_LENGTH = 20;
 const MAX_NOTES_LENGTH = 600;
@@ -249,7 +250,7 @@ function buildProfessionalEmailBody(form) {
   ].join('\n');
 }
 
-async function sendViaEndpoint(form) {
+async function sendViaEndpoint(form, captchaToken) {
   if (!BOOKING_ENDPOINT) {
     return { ok: false, status: null, message: 'Booking endpoint not configured.' };
   }
@@ -286,6 +287,7 @@ async function sendViaEndpoint(form) {
         recipientEmail: BOOKING_EMAIL,
         subject: buildProfessionalEmailSubject(form),
         body: buildProfessionalEmailBody(form),
+        captchaToken,
         submittedAt: new Date().toISOString(),
         source: 'beautified-web',
       }),
@@ -324,6 +326,10 @@ export default function Booking() {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [showGlobalSuccess, setShowGlobalSuccess] = useState(false);
   const [submitError, setSubmitError] = useState('');
+  const [captchaToken, setCaptchaToken] = useState('');
+  const [captchaError, setCaptchaError] = useState('');
+  const [turnstileReady, setTurnstileReady] = useState(false);
+  const [turnstileWidgetId, setTurnstileWidgetId] = useState(null);
 
   const minDate = useMemo(() => getLocalIsoDate(), []);
   const defaultSlots = useMemo(() => buildDefaultTimeSlots(), []);
@@ -429,6 +435,69 @@ export default function Booking() {
     return () => clearTimeout(timer);
   }, [status]);
 
+  useEffect(() => {
+    if (!TURNSTILE_SITE_KEY || typeof window === 'undefined') {
+      return;
+    }
+
+    if (window.turnstile) {
+      setTurnstileReady(true);
+      return;
+    }
+
+    const script = document.createElement('script');
+    script.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
+    script.async = true;
+    script.defer = true;
+    script.onload = () => setTurnstileReady(true);
+    script.onerror = () => setCaptchaError('Unable to load spam protection. Please try again later.');
+    document.body.appendChild(script);
+  }, []);
+
+  useEffect(() => {
+    if (!TURNSTILE_SITE_KEY || !turnstileReady || typeof window === 'undefined') {
+      return;
+    }
+
+    if (stage !== 'review') {
+      if (turnstileWidgetId && window.turnstile) {
+        window.turnstile.reset(turnstileWidgetId);
+      }
+      setCaptchaToken('');
+      setCaptchaError('');
+      return;
+    }
+
+    const container = document.getElementById('turnstile-container');
+    if (!container) {
+      return;
+    }
+
+    if (turnstileWidgetId && window.turnstile) {
+      window.turnstile.reset(turnstileWidgetId);
+      return;
+    }
+
+    const widgetId = window.turnstile.render('#turnstile-container', {
+      sitekey: TURNSTILE_SITE_KEY,
+      theme: 'light',
+      callback: (token) => {
+        setCaptchaToken(token || '');
+        setCaptchaError('');
+      },
+      'error-callback': () => {
+        setCaptchaError('Spam protection failed. Please retry.');
+        setCaptchaToken('');
+      },
+      'expired-callback': () => {
+        setCaptchaError('Spam protection expired. Please verify again.');
+        setCaptchaToken('');
+      },
+    });
+
+    setTurnstileWidgetId(widgetId);
+  }, [stage, turnstileReady, turnstileWidgetId]);
+
   const validateForm = (candidate) => {
     const nextErrors = {};
     const name = candidate.name.trim();
@@ -517,6 +586,12 @@ export default function Booking() {
       return;
     }
 
+    if (TURNSTILE_SITE_KEY && !captchaToken) {
+      setCaptchaError('Please complete the spam protection check.');
+      setStatus('error');
+      return;
+    }
+
     setIsSubmitting(true);
     setStatus('idle');
     setSubmitError('');
@@ -536,7 +611,7 @@ export default function Booking() {
       let delivered = false;
       let endpointResult = { ok: false, status: null, message: '' };
       if (endpointConfigured) {
-        endpointResult = await sendViaEndpoint(form);
+        endpointResult = await sendViaEndpoint(form, captchaToken);
         delivered = endpointResult.ok;
 
         if (!delivered && endpointResult.status === 409) {
@@ -575,6 +650,8 @@ export default function Booking() {
       setErrors({});
       setStage('form');
       setIsSubmitting(false);
+      setCaptchaToken('');
+      setCaptchaError('');
       window.scrollTo({ top: 0, behavior: 'smooth' });
     } catch {
       setStatus('error');
@@ -881,6 +958,15 @@ export default function Booking() {
                 {isSubmitting ? 'Submitting...' : 'Confirm and Submit Booking'}
               </button>
             </div>
+            {TURNSTILE_SITE_KEY && (
+              <div className="rounded-2xl border border-rose-200 bg-rose-50 p-4">
+                <p className="mb-3 text-xs font-semibold uppercase tracking-widest text-rose-500">
+                  Spam Protection
+                </p>
+                <div id="turnstile-container" />
+                {captchaError && <p className="mt-2 text-xs text-red-600">{captchaError}</p>}
+              </div>
+            )}
           </motion.div>
         )}
       </div>

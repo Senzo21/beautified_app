@@ -15,9 +15,15 @@ const ENDPOINT_TOKEN = process.env.BOOKING_ENDPOINT_TOKEN ?? '';
 const GMAIL_USER = process.env.GMAIL_USER ?? '';
 const GMAIL_APP_PASSWORD = process.env.GMAIL_APP_PASSWORD ?? '';
 const GMAIL_FROM_EMAIL = process.env.GMAIL_FROM_EMAIL ?? '';
+const RESEND_API_KEY = process.env.RESEND_API_KEY ?? '';
+const RESEND_FROM_EMAIL = process.env.RESEND_FROM_EMAIL ?? '';
 const FALLBACK_TO_EMAIL = process.env.BOOKING_TO_EMAIL ?? 'lethabomokgofa31@gmail.com';
+const TURNSTILE_SECRET_KEY = process.env.TURNSTILE_SECRET_KEY ?? '';
+const RATE_LIMIT_WINDOW_SECONDS = Number.parseInt(process.env.RATE_LIMIT_WINDOW_SECONDS ?? '600', 10);
+const RATE_LIMIT_MAX = Number.parseInt(process.env.RATE_LIMIT_MAX ?? '5', 10);
 
 const bookedSlots = new Set();
+const rateLimitStore = new Map();
 
 function setCorsHeaders(res) {
   res.setHeader('Access-Control-Allow-Origin', ALLOWED_ORIGIN);
@@ -60,6 +66,66 @@ function isAuthorized(req) {
   return auth === `Bearer ${ENDPOINT_TOKEN}`;
 }
 
+function getClientIp(req) {
+  const forwarded = req.headers['x-forwarded-for'];
+  if (typeof forwarded === 'string' && forwarded.length > 0) {
+    return forwarded.split(',')[0].trim();
+  }
+  return req.socket?.remoteAddress || 'unknown';
+}
+
+function enforceRateLimit(ip) {
+  if (!ip || ip === 'unknown' || RATE_LIMIT_MAX <= 0 || RATE_LIMIT_WINDOW_SECONDS <= 0) {
+    return { ok: true };
+  }
+
+  const now = Date.now();
+  const windowMs = RATE_LIMIT_WINDOW_SECONDS * 1000;
+  const entries = rateLimitStore.get(ip) ?? [];
+  const recent = entries.filter((timestamp) => now - timestamp < windowMs);
+
+  if (recent.length >= RATE_LIMIT_MAX) {
+    rateLimitStore.set(ip, recent);
+    return { ok: false, error: 'Too many requests. Please try again later.' };
+  }
+
+  recent.push(now);
+  rateLimitStore.set(ip, recent);
+  return { ok: true };
+}
+
+async function verifyTurnstileToken(token, ip) {
+  if (!TURNSTILE_SECRET_KEY) {
+    return { ok: true };
+  }
+
+  if (!token) {
+    return { ok: false, error: 'Missing spam protection token' };
+  }
+
+  const body = new URLSearchParams({
+    secret: TURNSTILE_SECRET_KEY,
+    response: token,
+  });
+
+  if (ip && ip !== 'unknown') {
+    body.set('remoteip', ip);
+  }
+
+  const response = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body,
+  });
+
+  const result = await response.json().catch(() => null);
+  if (!result?.success) {
+    return { ok: false, error: 'Spam protection failed' };
+  }
+
+  return { ok: true };
+}
+
 function slotKey(date, time) {
   return `${date}|${time}`;
 }
@@ -96,6 +162,32 @@ async function sendEmailWithGmail({ to, subject, body, replyTo }) {
   } catch (error) {
     return { ok: false, error: error?.message || 'Failed to send email' };
   }
+}
+
+async function sendEmailWithResend({ to, subject, body }) {
+  if (!RESEND_API_KEY || !RESEND_FROM_EMAIL) {
+    return { ok: false, error: 'Resend credentials not configured' };
+  }
+
+  const response = await fetch('https://api.resend.com/emails', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${RESEND_API_KEY}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      from: RESEND_FROM_EMAIL,
+      to: [to],
+      subject,
+      text: body,
+    }),
+  });
+
+  if (!response.ok) {
+    return { ok: false, error: 'Resend request failed' };
+  }
+
+  return { ok: true };
 }
 
 const server = http.createServer(async (req, res) => {
@@ -141,6 +233,7 @@ const server = http.createServer(async (req, res) => {
       const customer = payload?.customer ?? {};
       const appointment = payload?.appointment ?? {};
       const notes = payload?.notes ?? '';
+      const captchaToken = payload?.captchaToken ?? '';
 
       if (!customer?.name || !customer?.email || !customer?.phone) {
         sendJson(res, 400, { ok: false, error: 'Missing customer details' });
@@ -148,6 +241,19 @@ const server = http.createServer(async (req, res) => {
       }
       if (!appointment?.service || !appointment?.date || !appointment?.time) {
         sendJson(res, 400, { ok: false, error: 'Missing appointment details' });
+        return;
+      }
+
+      const clientIp = getClientIp(req);
+      const rateLimitResult = enforceRateLimit(clientIp);
+      if (!rateLimitResult.ok) {
+        sendJson(res, 429, { ok: false, error: rateLimitResult.error });
+        return;
+      }
+
+      const turnstileResult = await verifyTurnstileToken(captchaToken, clientIp);
+      if (!turnstileResult.ok) {
+        sendJson(res, 403, { ok: false, error: turnstileResult.error });
         return;
       }
 
@@ -174,12 +280,14 @@ const server = http.createServer(async (req, res) => {
           `Notes: ${notes || 'None'}`,
         ].join('\n');
 
-      const emailResult = await sendEmailWithGmail({
-        to: toEmail,
-        subject,
-        body,
-        replyTo: customer.email,
-      });
+      const emailResult = RESEND_API_KEY
+        ? await sendEmailWithResend({ to: toEmail, subject, body })
+        : await sendEmailWithGmail({
+            to: toEmail,
+            subject,
+            body,
+            replyTo: customer.email,
+          });
       if (!emailResult.ok) {
         sendJson(res, 502, { ok: false, error: emailResult.error });
         return;
